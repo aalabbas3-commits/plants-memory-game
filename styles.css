@@ -2540,3 +2540,15 @@ body:has(#lessonView:not([hidden])) .app-shell {
     font-size: .76rem;
   }
 }
+
+/* =========================================================
+   Student 1.0.22 — خيارات السؤال
+   ========================================================= */
+.question-option:focus-visible {
+  border-color: var(--line);
+  outline: 2px solid rgba(13,106,73,.34);
+  outline-offset: 2px;
+}
+.question-option.is-selected:focus-visible {
+  border-color: var(--green);
+}

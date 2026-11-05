@@ -1,5 +1,5 @@
 'use strict';
-// الإصدار: 1.0.21
+// الإصدار: 1.0.22
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbyfeSB3gvBHTfHuCwozfPG-GUflo6AmJmer8HJSUStmY_IdCutZWJdnHTsVfIfdpHfc/exec';
 const DEFAULT_LESSON_ID = 'PLANTS_01';
@@ -91,6 +91,8 @@ const state = {
     nextLevel: null,
     currentQuestion: null,
     selectedOption: '',
+    selectedDisplayOption: '',
+    questionOptions: [],
     questionStartedAt: 0,
     questionTimerId: 0,
     questionSecondsLeft: 0,
@@ -1983,8 +1985,17 @@ function resetTurn() {
 function questionOptionEntries(question) {
   return ['A', 'B', 'C', 'D'].map((letter, index) => ({
     letter,
+    sourceLetter: letter,
     text: String(question[`option_${index + 1}`] || '').trim()
   })).filter((option) => option.text);
+}
+
+function shuffledQuestionOptionEntries(question) {
+  const entries = shuffle(questionOptionEntries(question));
+  return entries.map((option, index) => ({
+    ...option,
+    letter: ['A', 'B', 'C', 'D'][index]
+  }));
 }
 
 function normalizedCorrectOption(question) {
@@ -2056,11 +2067,13 @@ function openQuestionForMatch(card) {
   state.game.advanceAfterQuestion = false;
   state.lessonRun.usedQuestionIds.add(String(question.question_id));
   state.game.selectedOption = '';
+  state.game.selectedDisplayOption = '';
+  state.game.questionOptions = shuffledQuestionOptionEntries(question);
   state.game.questionStartedAt = Date.now();
   $('#questionText').textContent = question.question_text || 'اختر الإجابة الصحيحة.';
   $('#questionTitle').textContent = isGroupMode() ? `السؤال للفريق: ${activeTeam()?.team_name || ''}` : 'اختر الإجابة الصحيحة';
-  $('#questionOptions').innerHTML = questionOptionEntries(question).map((option) => `
-    <button class="question-option" type="button" role="radio" aria-checked="false" data-option="${option.letter}">
+  $('#questionOptions').innerHTML = state.game.questionOptions.map((option) => `
+    <button class="question-option" type="button" role="radio" aria-checked="false" data-option="${option.letter}" data-source-option="${option.sourceLetter}">
       <span class="question-option-letter">${option.letter}</span>
       <span>${escapeHtml(option.text)}</span>
     </button>`).join('');
@@ -2069,6 +2082,9 @@ function openQuestionForMatch(card) {
   $('#submitAnswerButton').disabled = true;
   $('#submitAnswerButton').textContent = 'اعتماد الإجابة';
   $('#questionDialog').showModal();
+  // لا نسمح للمتصفح بإظهار تركيز افتراضي على الخيار A عند فتح النافذة.
+  $('#questionText').setAttribute('tabindex', '-1');
+  window.requestAnimationFrame(() => $('#questionText').focus({ preventScroll: true }));
   const seconds = Math.max(5, Number(state.game.level?.question_time_seconds || question.time_seconds || 30));
   startQuestionTimer(seconds);
 }
@@ -2079,6 +2095,7 @@ function beginStealAttempt() {
   state.group.activeTeamIndex = nextTeamIndex(state.group.questionTeamIndex);
   state.group.questionTeamIndex = state.group.activeTeamIndex;
   state.game.selectedOption = '';
+  state.game.selectedDisplayOption = '';
   state.game.questionStartedAt = Date.now();
   $('#questionTitle').textContent = `السؤال الآن للفريق: ${activeTeam()?.team_name || ''}`;
   $('#questionOptions').querySelectorAll('[data-option]').forEach((button) => {
@@ -2095,11 +2112,12 @@ function beginStealAttempt() {
   renderTeamScoreboard();
 }
 
-function selectQuestionOption(letter) {
+function selectQuestionOption(displayLetter, sourceLetter) {
   if (!state.game.currentQuestion || !$('#questionFeedback').hidden) return;
-  state.game.selectedOption = letter;
+  state.game.selectedOption = sourceLetter || displayLetter;
+  state.game.selectedDisplayOption = displayLetter;
   $('#questionOptions').querySelectorAll('[data-option]').forEach((button) => {
-    const selected = button.dataset.option === letter;
+    const selected = button.dataset.option === displayLetter;
     button.classList.toggle('is-selected', selected);
     button.setAttribute('aria-checked', String(selected));
   });
@@ -2132,26 +2150,26 @@ function submitQuestionAnswer(timedOut = false) {
   state.game.answerLog.push({
     question_id: String(question.question_id || ''),
     card_id: String(state.game.firstCard?.source?.card_id || ''),
-    selected_option: timedOut ? '' : state.game.selectedOption,
+    selected_option: timedOut ? '' : state.game.selectedDisplayOption,
     is_correct: isCorrect,
     response_time_seconds: responseSeconds,
     attempt_number: isGroupMode() ? state.group.questionAttempt : 1,
     team_id: answeringTeam?.team_id || '',
     team_name: answeringTeam?.team_name || '',
     question_text: String(question.question_text || ''),
-    selected_answer: String(questionOptionEntries(question).find((option) => option.letter === state.game.selectedOption)?.text || ''),
-    correct_answer: String(question.correct_answer || questionOptionEntries(question).find((option) => option.letter === correctOption)?.text || ''),
+    selected_answer: String(state.game.questionOptions.find((option) => option.letter === state.game.selectedDisplayOption)?.text || ''),
+    correct_answer: String(question.correct_answer || questionOptionEntries(question).find((option) => option.sourceLetter === correctOption)?.text || ''),
     feedback: String(question.feedback || '')
   });
   const canSteal = isGroupMode() && !isCorrect && state.group.stealEnabled && state.group.questionAttempt === 1;
   $('#questionOptions').querySelectorAll('[data-option]').forEach((button) => {
     button.disabled = true;
     button.classList.remove('is-selected');
-    if (!canSteal && button.dataset.option === correctOption) button.classList.add('is-correct');
-    if (!isCorrect && button.dataset.option === state.game.selectedOption) button.classList.add('is-wrong');
+    if (!canSteal && button.dataset.sourceOption === correctOption) button.classList.add('is-correct');
+    if (!isCorrect && button.dataset.option === state.game.selectedDisplayOption) button.classList.add('is-wrong');
   });
   const feedback = String(question.feedback || '').trim();
-  const answer = String(question.correct_answer || questionOptionEntries(question).find((option) => option.letter === correctOption)?.text || '').trim();
+  const answer = String(question.correct_answer || questionOptionEntries(question).find((option) => option.sourceLetter === correctOption)?.text || '').trim();
   const heading = isCorrect ? 'إجابة صحيحة، أحسنت!' : timedOut ? 'انتهى الوقت.' : 'الإجابة غير صحيحة.';
   const details = isCorrect
     ? (feedback || 'أحسنت، تابع إلى الزوج التالي.')
@@ -2740,7 +2758,7 @@ $('#memoryGrid').addEventListener('click', (event) => {
 });
 $('#questionOptions').addEventListener('click', (event) => {
   const button = event.target.closest('[data-option]');
-  if (button) selectQuestionOption(button.dataset.option);
+  if (button) selectQuestionOption(button.dataset.option, button.dataset.sourceOption);
 });
 $('#submitAnswerButton').addEventListener('click', () => {
   if ($('#questionFeedback').hidden) submitQuestionAnswer(false);
