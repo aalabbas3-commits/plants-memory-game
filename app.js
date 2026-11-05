@@ -1,5 +1,5 @@
 'use strict';
-// الإصدار: 1.0.22
+// الإصدار: 1.0.23
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbyfeSB3gvBHTfHuCwozfPG-GUflo6AmJmer8HJSUStmY_IdCutZWJdnHTsVfIfdpHfc/exec';
 const DEFAULT_LESSON_ID = 'PLANTS_01';
@@ -97,6 +97,8 @@ const state = {
     questionTimerId: 0,
     questionSecondsLeft: 0,
     advanceAfterQuestion: false,
+    rejectMatchedPairAfterQuestion: false,
+    pendingMatchOwnerTeamIndex: -1,
     correctAnswers: 0,
     wrongAnswers: 0,
     score: 0,
@@ -1982,6 +1984,41 @@ function resetTurn() {
   state.game.locked = false;
 }
 
+function transferPendingMatchToTeam(teamIndex) {
+  if (!isGroupMode()) return;
+  const originalIndex = Number(state.game.pendingMatchOwnerTeamIndex);
+  if (!Number.isInteger(originalIndex) || originalIndex < 0 || originalIndex === teamIndex) return;
+  const original = teamStat(originalIndex);
+  const recipient = teamStat(teamIndex);
+  if (original) original.matched_pairs = Math.max(0, Number(original.matched_pairs || 0) - 1);
+  if (recipient) recipient.matched_pairs = Number(recipient.matched_pairs || 0) + 1;
+  state.game.pendingMatchOwnerTeamIndex = teamIndex;
+}
+
+function rejectPendingMatchedPair() {
+  const first = state.game.firstCard;
+  const second = state.game.secondCard;
+  if (!first || !second) return;
+
+  if (first.matched || second.matched) {
+    first.matched = false;
+    second.matched = false;
+    first.flipped = false;
+    second.flipped = false;
+    state.game.matchedPairs = Math.max(0, Number(state.game.matchedPairs || 0) - 1);
+
+    if (isGroupMode()) {
+      const ownerIndex = Number(state.game.pendingMatchOwnerTeamIndex);
+      const owner = Number.isInteger(ownerIndex) && ownerIndex >= 0 ? teamStat(ownerIndex) : null;
+      if (owner) owner.matched_pairs = Math.max(0, Number(owner.matched_pairs || 0) - 1);
+    }
+
+    setCardVisual(first, false, false);
+    setCardVisual(second, false, false);
+  }
+  state.game.pendingMatchOwnerTeamIndex = -1;
+}
+
 function questionOptionEntries(question) {
   return ['A', 'B', 'C', 'D'].map((letter, index) => ({
     letter,
@@ -2065,6 +2102,7 @@ function openQuestionForMatch(card) {
   state.group.questionAttempt = 1;
   state.group.awaitingSteal = false;
   state.game.advanceAfterQuestion = false;
+  state.game.rejectMatchedPairAfterQuestion = false;
   state.lessonRun.usedQuestionIds.add(String(question.question_id));
   state.game.selectedOption = '';
   state.game.selectedDisplayOption = '';
@@ -2181,10 +2219,24 @@ function submitQuestionAnswer(timedOut = false) {
   $('#questionFeedback').hidden = false;
   $('#submitAnswerButton').disabled = false;
   if (canSteal) {
+    // انتقال السؤال مسموح مرة واحدة فقط: من صاحب المطابقة إلى الفريق التالي.
     state.group.awaitingSteal = true;
+    state.game.rejectMatchedPairAfterQuestion = false;
     $('#submitAnswerButton').textContent = 'انتقال السؤال للفريق التالي';
   } else {
-    state.game.advanceAfterQuestion = isGroupMode() && !isCorrect && !state.group.stealEnabled;
+    if (isGroupMode() && isCorrect && state.group.questionAttempt === 2) {
+      // إذا نجح الفريق الذي أخذ السؤال، تصبح المطابقة محسوبة له.
+      transferPendingMatchToTeam(state.group.questionTeamIndex);
+    }
+    if (isGroupMode() && !isCorrect) {
+      // إذا لم توجد فرصة أخذ، أو فشلت فرصة الأخذ الوحيدة، تُلغى المطابقة وتُغلق البطاقتان.
+      state.game.rejectMatchedPairAfterQuestion = true;
+      // بعد فشل المحاولة الأخيرة ينتقل الدور للفريق التالي بالنسبة للفريق الذي أجاب أخيرًا.
+      state.game.advanceAfterQuestion = true;
+    } else {
+      state.game.rejectMatchedPairAfterQuestion = false;
+      state.game.advanceAfterQuestion = false;
+    }
     $('#submitAnswerButton').textContent = 'متابعة';
   }
   renderTeamScoreboard();
@@ -2194,10 +2246,19 @@ function finishMatchedPair() {
   stopQuestionTimer();
   if ($('#questionDialog').open) $('#questionDialog').close();
   state.game.currentQuestion = null;
+
+  const rejected = isGroupMode() && state.game.rejectMatchedPairAfterQuestion;
+  if (rejected) rejectPendingMatchedPair();
+
   if (state.game.advanceAfterQuestion) advanceTeam();
   state.game.advanceAfterQuestion = false;
+  state.game.rejectMatchedPairAfterQuestion = false;
+  if (!rejected) state.game.pendingMatchOwnerTeamIndex = -1;
+
   resetTurn();
-  updateGameHud(isGroupMode() ? `الدور الآن: ${activeTeam()?.team_name || ''}.` : 'تطابق رائع! ابحث عن الزوج التالي.');
+  updateGameHud(isGroupMode()
+    ? (rejected ? `أُغلقت البطاقتان؛ الدور الآن: ${activeTeam()?.team_name || ''}.` : `الدور الآن: ${activeTeam()?.team_name || ''}.`)
+    : 'تطابق رائع! ابحث عن الزوج التالي.');
   if (state.game.matchedPairs === state.game.deck.length / 2) completeLevel();
   else window.requestAnimationFrame(fitBoardToViewport);
 }
@@ -2445,6 +2506,8 @@ function compareCards(roundToken) {
       if (isGroupMode()) {
         const current = teamStat(state.group.activeTeamIndex);
         if (current) current.matched_pairs += 1;
+        state.game.pendingMatchOwnerTeamIndex = state.group.activeTeamIndex;
+        state.game.rejectMatchedPairAfterQuestion = false;
       }
       setCardVisual(first, true, true);
       setCardVisual(second, true, true);
@@ -2508,6 +2571,8 @@ async function startLevel(level) {
     state.group.questionAttempt = 1;
     state.group.awaitingSteal = false;
     state.game.advanceAfterQuestion = false;
+    state.game.rejectMatchedPairAfterQuestion = false;
+    state.game.pendingMatchOwnerTeamIndex = -1;
     state.game.teamStats = isGroupMode() ? state.group.teams.map((team) => ({
       ...team, matched_pairs: 0, correct_answers: 0, wrong_answers: 0, score: 0, moves: 0
     })) : [];
