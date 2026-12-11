@@ -1,5 +1,5 @@
 'use strict';
-// الإصدار: 1.0.23
+// الإصدار: 1.0.24
 
 const API_URL = 'https://script.google.com/macros/s/AKfycbyfeSB3gvBHTfHuCwozfPG-GUflo6AmJmer8HJSUStmY_IdCutZWJdnHTsVfIfdpHfc/exec';
 const DEFAULT_LESSON_ID = 'PLANTS_01';
@@ -74,6 +74,9 @@ const state = {
     lessonId: '',
     completedLevels: new Map(),
     usedQuestionIds: new Set(),
+    incorrectQuestionIds: new Set(),
+    questionCycle: 1,
+    lastQuestionId: '',
     sessionId: '',
     resultId: '',
     startPromise: null,
@@ -236,6 +239,9 @@ function emptyLessonRun(lessonId = state.selectedLessonId) {
     lessonId: String(lessonId || ''),
     completedLevels: new Map(),
     usedQuestionIds: new Set(),
+    incorrectQuestionIds: new Set(),
+    questionCycle: 1,
+    lastQuestionId: '',
     sessionId: '',
     resultId: '',
     startPromise: null,
@@ -273,6 +279,9 @@ function saveLessonRun(run = state.lessonRun) {
       lessonId: run.lessonId,
       completedLevels: [...run.completedLevels.entries()],
       usedQuestionIds: [...run.usedQuestionIds],
+      incorrectQuestionIds: [...run.incorrectQuestionIds],
+      questionCycle: run.questionCycle,
+      lastQuestionId: run.lastQuestionId || '',
       sessionId: run.sessionId || '',
       resultId: run.resultId || ''
     }));
@@ -309,6 +318,9 @@ function restoreLessonRun(lessonId = state.selectedLessonId) {
       if (saved && String(saved.lessonId) === String(lessonId)) {
         run.completedLevels = new Map(Array.isArray(saved.completedLevels) ? saved.completedLevels : []);
         run.usedQuestionIds = new Set(Array.isArray(saved.usedQuestionIds) ? saved.usedQuestionIds.map(String) : []);
+        run.incorrectQuestionIds = new Set(Array.isArray(saved.incorrectQuestionIds) ? saved.incorrectQuestionIds.map(String) : []);
+        run.questionCycle = Math.max(1, Number(saved.questionCycle || 1));
+        run.lastQuestionId = String(saved.lastQuestionId || '');
         run.sessionId = String(saved.sessionId || '');
         run.resultId = String(saved.resultId || '');
         if (run.sessionId && run.resultId) run.startPromise = Promise.resolve(run);
@@ -1689,7 +1701,7 @@ async function findIncompleteRun(lessonId){
  const r=await fetch(`${API_URL}?${q.toString()}`,{cache:'no-store'});if(!r.ok)return null;const p=await r.json();return p?.ok&&p?.data?.found?p.data:null;
 }
 function snapshotFromServerLevel(r,answersForLevel){const id=String(r.level_id||'');const aa=answersForLevel||[];return{lessonId:state.selectedLessonId,levelId:id,matchedPairs:Number(r.matched_pairs||0),correctAnswers:Number(r.correct_answers||0),wrongAnswers:Number(r.wrong_answers||0),score:Number(r.score||0),moves:Number(r.moves||0),teamStats:[],answerLog:aa.map(a=>({question_id:a.question_id,question_text:a.question_text,selected_answer:a.selected_answer,correct_answer:a.correct_answer,is_correct:isActive(a.is_correct),feedback:a.feedback||'',response_time_ms:Number(a.response_time_ms||0)})),durationSeconds:Number(r.duration_seconds||0),saveStarted:true};}
-function applyServerResume(x){const run=emptyLessonRun(state.selectedLessonId);run.sessionId=String(x.session_id||'');run.resultId=String(x.result_id||'');run.startPromise=Promise.resolve(run);const answers=x.answers||[];const byLevel=new Map();answers.forEach(a=>{const key=String(a.level_id||'');if(!byLevel.has(key))byLevel.set(key,[]);byLevel.get(key).push(a);});(x.level_results||[]).forEach(r=>{const k=String(r.level_id||'');if(k)run.completedLevels.set(k,snapshotFromServerLevel(r,byLevel.get(k)||[]));});run.usedQuestionIds=new Set(answers.map(a=>String(a.question_id||'')).filter(Boolean));state.lessonRun=run;saveLessonRun(run);}
+function applyServerResume(x){const run=emptyLessonRun(state.selectedLessonId);run.sessionId=String(x.session_id||'');run.resultId=String(x.result_id||'');run.startPromise=Promise.resolve(run);const answers=x.answers||[];const byLevel=new Map();answers.forEach(a=>{const key=String(a.level_id||'');if(!byLevel.has(key))byLevel.set(key,[]);byLevel.get(key).push(a);});(x.level_results||[]).forEach(r=>{const k=String(r.level_id||'');if(k)run.completedLevels.set(k,snapshotFromServerLevel(r,byLevel.get(k)||[]));});run.usedQuestionIds=new Set(answers.map(a=>String(a.question_id||'')).filter(Boolean));run.incorrectQuestionIds=new Set(answers.filter(a=>String(a.is_correct).toLowerCase()==='false'||a.is_correct===false).map(a=>String(a.question_id||'')).filter(Boolean));run.questionCycle=1;run.lastQuestionId=String(answers.length?answers[answers.length-1].question_id||'':'');state.lessonRun=run;saveLessonRun(run);}
 async function offerResumeIfNeeded(){if(isGroupMode())return false;const id=String(state.selectedLessonId||'');if(!id||state.resumeCheckedLessons.has(id))return false;state.resumeCheckedLessons.add(id);try{const x=await findIncompleteRun(id);if(!x)return false;state.pendingResume=x;const n=(x.level_results||[]).length;const contentName=state.challengeMode?'التحدي':'الدرس';$('#resumeRoundText').textContent=n?`لديك جولة سابقة غير مكتملة في هذا ${contentName}، وقد أكملت فيها ${n} ${n===1?'مستوى':'مستويات'}.`:`لديك جولة سابقة غير مكتملة في هذا ${contentName}.`;$('#resumeRoundDialog').showModal();return true;}catch(_){return false;}}
 function renderReady() {
   if (state.lessonRun.lessonId !== String(state.selectedLessonId)) restoreLessonRun(state.selectedLessonId);
@@ -2042,18 +2054,57 @@ function normalizedCorrectOption(question) {
   return Number.isInteger(numeric) && numeric >= 1 && numeric <= 4 ? ['A', 'B', 'C', 'D'][numeric - 1] : '';
 }
 
+/** دورة الأسئلة: لا تتكرر الأسئلة إلا بعد استهلاك كامل المجموعة المؤهلة. */
+function questionExhaustionPolicy(level = state.game.level || {}) {
+  // التحديات تستخدم حصريًا مجموعة الأسئلة التي جهزها الخادم لها.
+  if (state.challengeMode) return 'expand';
+  return String(level.question_exhaustion_policy || 'expand') === 'strict' ? 'strict' : 'expand';
+}
+
+function activeQuestionPool() {
+  // state.content.questions مقيدة أصلًا بالدرس، وبالتحديات مرتبطة بالدروس المختارة
+  // وخانة «التحدي»؛ لا نقرأ هنا أسئلة من دروس أخرى.
+  return (state.content.questions || []).filter((question) =>
+    isActive(question.active) && String(question.question_id || '').trim());
+}
+
 function questionsForMatch(card) {
   const level = state.game.level || {};
   const minimum = Number(level.min_difficulty || 1);
   const maximum = Number(level.max_difficulty || 4);
-  const unused = (state.content.questions || []).filter((question) => {
-    const id = String(question.question_id || '');
+  const strict = questionExhaustionPolicy(level) === 'strict';
+  const all = activeQuestionPool();
+  const inRange = all.filter((question) => {
     const difficulty = Number(question.difficulty || 1);
-    return isActive(question.active) && id && !state.lessonRun.usedQuestionIds.has(id) && difficulty >= minimum && difficulty <= maximum;
+    return difficulty >= minimum && difficulty <= maximum;
   });
+  const allowed = strict ? inRange : all;
+  if (!allowed.length) return [];
+  let unused = allowed.filter((question) => !state.lessonRun.usedQuestionIds.has(String(question.question_id)));
+  if (!unused.length) {
+    // لا نُعيد تدوير الأسئلة قبل نفاد جميع الأسئلة المؤهلة فعلًا.
+    state.lessonRun.usedQuestionIds.clear();
+    state.lessonRun.questionCycle = (state.lessonRun.questionCycle || 1) + 1;
+    unused = allowed;
+    saveLessonRun();
+  }
+  // في التوسع: أسئلة نطاق المستوى أولًا؛ وما تبقّى من الدرس بعدها.
+  if (!strict) {
+    const preferred = unused.filter((question) => {
+      const difficulty = Number(question.difficulty || 1);
+      return difficulty >= minimum && difficulty <= maximum;
+    });
+    if (preferred.length) unused = preferred;
+  }
   const topicId = String(card?.source?.topic_id || '');
   const sameTopic = topicId ? unused.filter((question) => String(question.topic_id || '') === topicId) : [];
-  return sameTopic.length ? sameTopic : unused;
+  // نمنع إعادة السؤال الأخير مباشرة متى توفر بديل، حتى بعد بدء دورة جديدة.
+  const lastId = String(state.lessonRun.lastQuestionId || '');
+  const preferred = sameTopic.length ? sameTopic : unused;
+  const withoutLast = preferred.filter((question) => String(question.question_id) !== lastId);
+  if (withoutLast.length) return withoutLast;
+  const alternative = unused.filter((question) => String(question.question_id) !== lastId);
+  return alternative.length ? alternative : preferred;
 }
 
 function stopQuestionTimer() {
@@ -2079,13 +2130,17 @@ function startQuestionTimer(seconds) {
 
 function pickBalancedQuestion(candidates = []) {
   if (!candidates.length) return null;
+  const reviewing = (state.lessonRun.questionCycle || 1) > 1;
   const ranked = candidates.map((question) => ({
     question,
+    reviewPriority: reviewing && state.lessonRun.incorrectQuestionIds.has(String(question.question_id || '')) ? 0 : 1,
     usage: Math.max(0, Number(question.usage_count || 0))
-  })).sort((a, b) => a.usage - b.usage);
-  const minimum = ranked[0]?.usage || 0;
-  // نعطي الأولوية للأقل استخدامًا، مع إبقاء قدر من العشوائية بين الأسئلة المتقاربة.
-  let pool = ranked.filter((item) => item.usage <= minimum + 1).slice(0, 6);
+  })).sort((a, b) => a.reviewPriority - b.reviewPriority || a.usage - b.usage);
+  const topPriority = ranked[0].reviewPriority;
+  const priorityCandidates = ranked.filter((entry) => entry.reviewPriority === topPriority);
+  const minimum = priorityCandidates[0]?.usage || 0;
+  // نراجع الأخطاء في الدورة الثانية مع مراعاة الاستخدام والعشوائية.
+  let pool = priorityCandidates.filter((item) => item.usage <= minimum + 1).slice(0, 6);
   if (!pool.length) pool = ranked.slice(0, Math.min(4, ranked.length));
   return shuffle(pool.map((item) => item.question))[0] || ranked[0].question;
 }
@@ -2093,7 +2148,20 @@ function pickBalancedQuestion(candidates = []) {
 function openQuestionForMatch(card) {
   const candidates = questionsForMatch(card);
   if (!candidates.length) {
-    finishMatchedPair();
+    // لا تُمنح مطابقة مجانية إذا خلا البنك من الأسئلة الصالحة.
+    if (isGroupMode()) {
+      state.game.rejectMatchedPairAfterQuestion = true;
+      state.game.advanceAfterQuestion = true;
+    } else {
+      // نعيد البطاقتين إلى وضع الإغلاق بدل تسجيل مطابقة بلا سؤال.
+      state.game.rejectMatchedPairAfterQuestion = true;
+    }
+    rejectPendingMatchedPair();
+    state.game.rejectMatchedPairAfterQuestion = false;
+    if (isGroupMode()) advanceTeam();
+    state.game.advanceAfterQuestion = false;
+    resetTurn();
+    updateGameHud('لا توجد أسئلة صالحة لهذا المستوى. راجع بنك الأسئلة أو نطاق الصعوبة في لوحة المعلم.');
     return;
   }
   const question = pickBalancedQuestion(candidates);
@@ -2104,6 +2172,8 @@ function openQuestionForMatch(card) {
   state.game.advanceAfterQuestion = false;
   state.game.rejectMatchedPairAfterQuestion = false;
   state.lessonRun.usedQuestionIds.add(String(question.question_id));
+  state.lessonRun.lastQuestionId = String(question.question_id);
+  saveLessonRun();
   state.game.selectedOption = '';
   state.game.selectedDisplayOption = '';
   state.game.questionOptions = shuffledQuestionOptionEntries(question);
@@ -2175,6 +2245,8 @@ function submitQuestionAnswer(timedOut = false) {
     state.game.score += Math.max(1, Number(question.points || 1));
   } else {
     state.game.wrongAnswers += 1;
+    state.lessonRun.incorrectQuestionIds.add(String(question.question_id || ''));
+    saveLessonRun();
   }
   const answeringTeam = isGroupMode() ? teamStat(state.group.questionTeamIndex) : null;
   if (answeringTeam) {
@@ -2553,6 +2625,17 @@ async function startLevel(level) {
     state.game.roundToken += 1;
     const token = state.game.roundToken;
     state.game.level = level;
+    const pool = activeQuestionPool();
+    const strict = questionExhaustionPolicy(level) === 'strict';
+    const hasEligibleQuestion = pool.some((question) => {
+      const difficulty = Number(question.difficulty || 1);
+      return !strict || (difficulty >= Number(level.min_difficulty || 1) && difficulty <= Number(level.max_difficulty || 4));
+    });
+    if (!hasEligibleQuestion) {
+      if (levelMessage) levelMessage.textContent = 'لا توجد أسئلة مناسبة لهذا المستوى. راجع بنك الأسئلة أو إعداد نطاق الصعوبة.';
+      state.game.level = null;
+      return;
+    }
     state.game.deck = state.challengeMode ? await buildValidatedDeck(level) : buildDeck(level);
     if (token !== state.game.roundToken) return;
     state.game.firstCard = null;
